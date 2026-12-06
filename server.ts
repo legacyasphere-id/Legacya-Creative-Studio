@@ -10,17 +10,25 @@ import {
   regenerateSingleSlideCopyLocal,
 } from './src/services/creativeEngine.ts';
 import {
+  buildVideoPromptMatrix,
   compileCampaignFromIntelligence,
+  resolveVideoCameraLabel,
   validateIntelligenceRecord,
+  VIDEO_NEGATIVE_PROMPT,
 } from './src/services/intelligenceBridge.ts';
+import { DEFAULT_BRAND_TOKENS } from './src/tokens/defaultTokens.ts';
 import type {
+  BrandSystemTokens,
   CreativeBrief,
   CreativeConcept,
   LayoutPatternId,
   MarketIntelligenceRecord,
   SlideCategory,
+  SlideVideoPromptEntry,
   StoryboardSlide,
   StudioAsset,
+  VideoAspectRatio,
+  VideoCameraMovement,
 } from './src/types/studio.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -59,6 +67,85 @@ const ALLOWED_BG_TREATMENTS = new Set<StoryboardSlide['backgroundTreatment']>([
   'deep_navy',
   'ink_black',
 ]);
+
+const ALLOWED_VIDEO_CAMERAS = new Set<VideoCameraMovement>([
+  'dolly',
+  'slow_pan',
+  'locked_editorial_tripod',
+  'parallax',
+]);
+
+const ALLOWED_VIDEO_RATIOS = new Set<VideoAspectRatio>(['3:4', '9:16', '16:9']);
+
+/**
+ * Validates and merges AI-generated video motion prompts onto deterministic baseline entries,
+ * preserving slide IDs, durations, aspect ratios, and strict baked-in text / UI chrome bans.
+ */
+export function sanitizeGeminiVideoPromptsResponse(
+  rawPrompts: unknown,
+  storyboard: StoryboardSlide[],
+  brandTokens: BrandSystemTokens = DEFAULT_BRAND_TOKENS,
+  aspectRatio: VideoAspectRatio = '3:4'
+): SlideVideoPromptEntry[] {
+  const validRatio: VideoAspectRatio = ALLOWED_VIDEO_RATIOS.has(aspectRatio)
+    ? aspectRatio
+    : '3:4';
+  const baseline = buildVideoPromptMatrix(storyboard, brandTokens, validRatio);
+  if (!Array.isArray(rawPrompts) || rawPrompts.length === 0) {
+    return baseline;
+  }
+
+  return baseline.map((baseEntry, idx) => {
+    const matchedById = rawPrompts.find(
+      (item: any) => item && typeof item === 'object' && item.slideId === baseEntry.slideId
+    );
+    const candidate = (matchedById || rawPrompts[idx]) as Record<string, any> | undefined;
+    if (!candidate || typeof candidate !== 'object') {
+      return baseEntry;
+    }
+
+    const cameraMovement = ALLOWED_VIDEO_CAMERAS.has(candidate.cameraMovement)
+      ? (candidate.cameraMovement as VideoCameraMovement)
+      : baseEntry.cameraMovement;
+
+    const subjectFraming =
+      typeof candidate.subjectFraming === 'string' && candidate.subjectFraming.trim().length >= 12
+        ? candidate.subjectFraming.trim().slice(0, 260)
+        : baseEntry.subjectFraming;
+
+    const lightingAndColorGrade =
+      typeof candidate.lightingAndColorGrade === 'string' &&
+      candidate.lightingAndColorGrade.trim().length >= 12
+        ? candidate.lightingAndColorGrade.trim().slice(0, 260)
+        : baseEntry.lightingAndColorGrade;
+
+    const motionPacing =
+      typeof candidate.motionPacing === 'string' && candidate.motionPacing.trim().length >= 8
+        ? candidate.motionPacing.trim().slice(0, 180)
+        : baseEntry.motionPacing;
+
+    let videoPrompt =
+      typeof candidate.videoPrompt === 'string' && candidate.videoPrompt.trim().length >= 24
+        ? candidate.videoPrompt.trim().slice(0, 620)
+        : baseEntry.videoPrompt;
+
+    if (!videoPrompt.toLowerCase().includes('no text')) {
+      videoPrompt = `${videoPrompt.replace(/\.$/, '')}. Strictly no text, no typography, no watermarks, and no UI chrome.`;
+    }
+
+    return {
+      ...baseEntry,
+      subjectFraming,
+      cameraMovement,
+      cameraMovementLabel: resolveVideoCameraLabel(cameraMovement),
+      lightingAndColorGrade,
+      motionPacing,
+      videoPrompt,
+      negativePrompt: VIDEO_NEGATIVE_PROMPT,
+      source: 'gemini_api',
+    };
+  });
+}
 
 /**
  * Validates and merges AI-generated storyboard slides onto deterministic baseline slides,
@@ -424,6 +511,8 @@ Provide a fresh, restrained editorial headline (<72 chars) and supporting copy (
         storyboard: compiled.storyboard,
         contract: compiled.contract,
         promptMatrix: compiled.promptMatrix,
+        videoPromptMatrix: compiled.videoPromptMatrix,
+        assetMetadataCatalog: compiled.assetMetadataCatalog,
         source: 'local_deterministic',
       });
     } catch (error) {
@@ -522,6 +611,116 @@ Provide a fresh, restrained editorial headline (<72 chars) and supporting copy (
         },
         source: 'local_deterministic',
         fallbackReason: formatGeminiFallbackReason(error, 'studio vector plate'),
+      });
+    }
+  });
+
+  app.post('/api/gemini/video-prompts', async (req, res) => {
+    const storyboard = req.body?.storyboard as StoryboardSlide[] | undefined;
+    const brief = req.body?.brief as Partial<CreativeBrief> | undefined;
+    const rawTokens = req.body?.brandTokens as BrandSystemTokens | undefined;
+    const requestedRatio = req.body?.aspectRatio as VideoAspectRatio | undefined;
+
+    if (
+      !Array.isArray(storyboard) ||
+      storyboard.length === 0 ||
+      !storyboard[0]?.id ||
+      typeof storyboard[0]?.primaryHeadline !== 'string'
+    ) {
+      res.status(400).json({ error: 'Valid non-empty storyboard array is required.' });
+      return;
+    }
+
+    const aspectRatio: VideoAspectRatio = ALLOWED_VIDEO_RATIOS.has(
+      requestedRatio as VideoAspectRatio
+    )
+      ? (requestedRatio as VideoAspectRatio)
+      : '3:4';
+
+    const brandTokens: BrandSystemTokens =
+      rawTokens && rawTokens.colors && rawTokens.colors.surfaceDark
+        ? rawTokens
+        : DEFAULT_BRAND_TOKENS;
+
+    if (!isGeminiConfigured()) {
+      const fallback = buildVideoPromptMatrix(storyboard, brandTokens, aspectRatio);
+      res.json({
+        videoPrompts: fallback,
+        source: 'local_deterministic',
+        fallbackReason: 'GEMINI_API_KEY is not configured on the server.',
+      });
+      return;
+    }
+
+    try {
+      const ai = createGeminiClient();
+      const slideSummaries = storyboard
+        .map(
+          (s) =>
+            `Slide ${s.slideNumber} (${s.id}, category: ${s.category}, bg: ${s.backgroundTreatment}): "${s.primaryHeadline}" | Focal: ${s.visualFocalPoint}`
+        )
+        .join('\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-3.8-flash',
+        contents: `You are the Motion Cinematography Director for LEGACYA SPHERE.
+Generate restrained editorial AI video prompts (${aspectRatio} aspect ratio) for Veo, Runway, Kling, and Google Flow across ${storyboard.length} slides.
+Project: ${brief?.projectName || 'LEGACYA SPHERE Campaign'}
+Brand Palette: primary ${brandTokens.colors.backgroundPrimary}, dark ${brandTokens.colors.surfaceDark}, stone ${brandTokens.colors.border}
+Slides:
+${slideSummaries}
+Allowed cameraMovement values: "dolly", "slow_pan", "locked_editorial_tripod", "parallax".
+CRITICAL: Never include baked-in text, typography, watermarks, logos, or UI chrome inside any video scene.`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              prompts: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    slideId: { type: Type.STRING },
+                    subjectFraming: { type: Type.STRING },
+                    cameraMovement: { type: Type.STRING },
+                    lightingAndColorGrade: { type: Type.STRING },
+                    motionPacing: { type: Type.STRING },
+                    videoPrompt: { type: Type.STRING },
+                  },
+                  required: ['slideId', 'cameraMovement', 'videoPrompt'],
+                },
+              },
+            },
+            required: ['prompts'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse(response.text || '{}');
+      const videoPrompts = sanitizeGeminiVideoPromptsResponse(
+        parsed.prompts,
+        storyboard,
+        brandTokens,
+        aspectRatio
+      );
+      res.json({
+        videoPrompts,
+        source: 'gemini_api',
+      });
+    } catch (error) {
+      const rawMsg = error instanceof Error ? error.message.toLowerCase() : '';
+      const isQuota =
+        rawMsg.includes('429') ||
+        rawMsg.includes('resource_exhausted') ||
+        rawMsg.includes('quota');
+      const fallback = buildVideoPromptMatrix(storyboard, brandTokens, aspectRatio);
+      res.json({
+        videoPrompts: fallback,
+        source: 'local_deterministic',
+        fallbackReason: isQuota
+          ? 'Gemini API quota or rate limit reached; fell back to deterministic video prompt matrix.'
+          : 'Gemini API unavailable; fell back to deterministic video prompt matrix.',
       });
     }
   });

@@ -61,7 +61,7 @@ async function runQaAndSecurityAudit() {
   for (const d of extraDirs) {
     const files = collectFilesRecursively(
       path.join(rootDir, d),
-      new Set(['.ts', '.js', '.html', '.json', '.md'])
+      new Set(['.ts', '.js', '.html', '.json', '.md', '.csv'])
     );
     for (const file of files) {
       extraCount++;
@@ -131,6 +131,17 @@ async function runQaAndSecurityAudit() {
           slide: INITIAL_SAMPLE_PROJECT.storyboard[0],
           prompt: 'Minimalist architectural travertine study',
           aspectRatio: '4:3',
+        },
+      },
+      {
+        name: 'POST /api/gemini/video-prompts',
+        method: 'POST',
+        path: '/api/gemini/video-prompts',
+        body: {
+          storyboard: INITIAL_SAMPLE_PROJECT.storyboard,
+          brief: INITIAL_SAMPLE_PROJECT.brief,
+          brandTokens: INITIAL_SAMPLE_PROJECT.brandTokens,
+          aspectRatio: '9:16',
         },
       },
       {
