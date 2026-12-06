@@ -5,7 +5,12 @@ import {
   FIGMA_PLUGIN_UI_HTML,
 } from '../data/figmaPluginSource';
 import { buildFigmaExportContract } from '../services/exportSerializer';
-import { generateStandaloneHtmlCarouselPreview } from '../services/intelligenceBridge';
+import {
+  buildAssetMetadataCatalog,
+  buildVideoPromptMatrix,
+  generateStandaloneHtmlCarouselPreview,
+  serializeAssetMetadataCsv,
+} from '../services/intelligenceBridge';
 import {
   validateExportContractJson,
   validateProjectSpecifications,
@@ -67,6 +72,40 @@ export const ExportHandoffSection: React.FC<ExportHandoffSectionProps> = ({
     URL.revokeObjectURL(url);
     setCopiedNotice(
       `Downloaded standalone editorial HTML preview (${project.id}_carousel_preview.html).`
+    );
+  };
+
+  const handleDownloadVideoPromptsJson = () => {
+    const videoMatrix = buildVideoPromptMatrix(project.storyboard, project.brandTokens, '3:4');
+    const payload = JSON.stringify(videoMatrix, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.id}_video_prompt_matrix.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setCopiedNotice(
+      `Downloaded Video Prompt Matrix (${project.id}_video_prompt_matrix.json · ${videoMatrix.length} scenes).`
+    );
+  };
+
+  const handleDownloadMetadataCsv = () => {
+    const catalog = buildAssetMetadataCatalog(project, { videoAspectRatio: '3:4' });
+    const csvPayload = serializeAssetMetadataCsv(catalog);
+    const blob = new Blob([csvPayload], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${project.id}_asset_metadata.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setCopiedNotice(
+      `Downloaded RFC 4180 UTF-8 BOM Asset Metadata CSV (${project.id}_asset_metadata.csv · ${catalog.length} rows).`
     );
   };
 
@@ -152,6 +191,20 @@ export const ExportHandoffSection: React.FC<ExportHandoffSectionProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={handleDownloadVideoPromptsJson}
+            className="px-4 py-2.5 text-xs font-semibold uppercase tracking-wider border border-[#121212] bg-white text-[#121212] hover:bg-[#EBE6DC] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Download Video Prompts JSON
+          </button>
+          <button
+            type="button"
+            onClick={handleDownloadMetadataCsv}
+            className="px-4 py-2.5 text-xs font-semibold uppercase tracking-wider border border-[#121212] bg-white text-[#121212] hover:bg-[#EBE6DC] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Download Metadata CSV
+          </button>
           <button
             type="button"
             onClick={handleDownloadHtmlPreview}

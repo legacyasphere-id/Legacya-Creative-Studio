@@ -1,16 +1,32 @@
 import { SAMPLE_STUDIO_ASSETS } from '../data/sampleProject.ts';
 import { DEFAULT_BRAND_TOKENS } from '../tokens/defaultTokens.ts';
 import type {
+  AssetMetadataRow,
   BrandSystemTokens,
   CreativeBrief,
   FigmaExportContract,
   MarketIntelligenceRecord,
   SlideImagePromptEntry,
+  SlideVideoPromptEntry,
   StoryboardSlide,
   StudioAsset,
   StudioProject,
   ValidationReport,
 } from '../types/studio.ts';
+import {
+  ASSET_METADATA_CSV_COLUMNS,
+  AssetMetadataCatalogInput,
+  AssetMetadataCatalogOptions,
+  buildAssetMetadataCatalog as buildAssetMetadataCatalogCore,
+  buildVideoPromptMatrix,
+  escapeRfc4180CsvCell,
+  neutralizeCsvFormulaCell,
+  resolveAspectDimensions,
+  resolveVideoCameraLabel,
+  serializeAssetMetadataCsv,
+  VIDEO_NEGATIVE_PROMPT,
+  VIDEO_TARGET_GENERATORS,
+} from './assetMetadata.ts';
 import {
   generateConceptLocal,
   generateStoryboardLocal,
@@ -18,6 +34,25 @@ import {
 } from './creativeEngine.ts';
 import { buildFigmaExportContract } from './exportSerializer.ts';
 import { validateExportContractJson } from './schemaValidator.ts';
+
+export {
+  ASSET_METADATA_CSV_COLUMNS,
+  buildVideoPromptMatrix,
+  escapeRfc4180CsvCell,
+  neutralizeCsvFormulaCell,
+  resolveAspectDimensions,
+  resolveVideoCameraLabel,
+  serializeAssetMetadataCsv,
+  VIDEO_NEGATIVE_PROMPT,
+  VIDEO_TARGET_GENERATORS,
+};
+
+export function buildAssetMetadataCatalog(
+  input: AssetMetadataCatalogInput,
+  options: AssetMetadataCatalogOptions = {}
+): AssetMetadataRow[] {
+  return buildAssetMetadataCatalogCore(input, options, buildImagePromptMatrix);
+}
 
 export const DEFAULT_INTELLIGENCE: MarketIntelligenceRecord = {
   id: 'intel_preset_agency_retainer',
@@ -305,6 +340,9 @@ export interface CompiledIntelligenceCampaign {
   contract: FigmaExportContract;
   contractValidation: ValidationReport;
   promptMatrix: SlideImagePromptEntry[];
+  videoPromptMatrix: SlideVideoPromptEntry[];
+  assetMetadataCatalog: AssetMetadataRow[];
+  assetMetadataCsv: string;
   htmlPreview: string;
 }
 
@@ -378,6 +416,13 @@ export function compileCampaignFromIntelligence(
   }
 
   const promptMatrix = buildImagePromptMatrix(storyboard, brandTokens);
+  const videoPromptMatrix = buildVideoPromptMatrix(storyboard, brandTokens, '3:4');
+  const assetMetadataCatalog = buildAssetMetadataCatalog(project, {
+    videoAspectRatio: '3:4',
+    imagePromptMatrix: promptMatrix,
+    videoPromptMatrix,
+  });
+  const assetMetadataCsv = serializeAssetMetadataCsv(assetMetadataCatalog);
   const htmlPreview = generateStandaloneHtmlCarouselPreview(project);
 
   return {
@@ -388,6 +433,9 @@ export function compileCampaignFromIntelligence(
     contract,
     contractValidation,
     promptMatrix,
+    videoPromptMatrix,
+    assetMetadataCatalog,
+    assetMetadataCsv,
     htmlPreview,
   };
 }

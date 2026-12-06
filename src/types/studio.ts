@@ -438,6 +438,55 @@ export interface SlideImagePromptEntry {
   recommendedAssetCategory: StudioAsset['category'];
 }
 
+export type VideoAspectRatio = '3:4' | '9:16' | '16:9';
+
+export type VideoCameraMovement =
+  | 'dolly'
+  | 'slow_pan'
+  | 'locked_editorial_tripod'
+  | 'parallax';
+
+export type VideoTargetGenerator = 'Veo' | 'Runway' | 'Kling' | 'Google Flow';
+
+export interface SlideVideoPromptEntry {
+  slideId: string;
+  slideNumber: number;
+  category: SlideCategory;
+  layoutPattern: LayoutPatternId;
+  headline: string;
+  subjectFraming: string;
+  cameraMovement: VideoCameraMovement;
+  cameraMovementLabel: string;
+  lightingAndColorGrade: string;
+  motionPacing: string;
+  durationSec: number;
+  aspectRatio: VideoAspectRatio;
+  videoPrompt: string;
+  negativePrompt: string;
+  targetGenerators: VideoTargetGenerator[];
+  source: 'local_deterministic' | 'gemini_api';
+}
+
+export type AssetMediaType = 'image' | 'video';
+
+export interface AssetMetadataRow {
+  asset_id: string;
+  filename: string;
+  slide_id: string;
+  media_type: AssetMediaType;
+  title: string;
+  description: string;
+  prompt: string;
+  negative_prompt: string;
+  keywords: string;
+  category: string;
+  aspect_ratio: string;
+  dimensions: string;
+  duration_sec: number;
+  brand_palette: string;
+  provenance: string;
+}
+
 export interface FigmaExportContract {
   schemaVersion: '1.0.0';
   coordinateSystem: {

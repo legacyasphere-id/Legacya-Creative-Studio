@@ -984,6 +984,7 @@ export default function App() {
             assets={project.assets}
             slides={project.storyboard}
             brandTokens={project.brandTokens}
+            brief={project.brief}
             onAddAsset={handleAddAsset}
             onAssignAssetToSlide={handleAssignAssetToSlide}
           />

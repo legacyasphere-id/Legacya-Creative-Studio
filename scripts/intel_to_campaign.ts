@@ -38,16 +38,22 @@ export function runIntelligenceToCampaign(
 
   const contractPath = path.join(outputDir, 'legacya_campaign_figma_contract.json');
   const promptsPath = path.join(outputDir, 'image_prompt_matrix.json');
+  const videoPromptsPath = path.join(outputDir, 'video_prompt_matrix.json');
+  const metadataCsvPath = path.join(outputDir, 'asset_metadata.csv');
   const previewPath = path.join(outputDir, 'carousel_preview.html');
 
   fs.writeFileSync(contractPath, JSON.stringify(compiled.contract, null, 2), 'utf-8');
   fs.writeFileSync(promptsPath, JSON.stringify(compiled.promptMatrix, null, 2), 'utf-8');
+  fs.writeFileSync(videoPromptsPath, JSON.stringify(compiled.videoPromptMatrix, null, 2), 'utf-8');
+  fs.writeFileSync(metadataCsvPath, compiled.assetMetadataCsv, 'utf-8');
   fs.writeFileSync(previewPath, compiled.htmlPreview, 'utf-8');
 
   console.log('\n[6] Outputs Generated Successfully:');
-  console.log(`    - Figma Contract: ${contractPath}`);
-  console.log(`    - Prompt Matrix: ${promptsPath}`);
-  console.log(`    - HTML Preview:  ${previewPath}\n`);
+  console.log(`    - Figma Contract:      ${contractPath}`);
+  console.log(`    - Image Prompt Matrix: ${promptsPath}`);
+  console.log(`    - Video Prompt Matrix: ${videoPromptsPath}`);
+  console.log(`    - Asset Metadata CSV:  ${metadataCsvPath}`);
+  console.log(`    - HTML Preview:        ${previewPath}\n`);
   console.log('=== PIPELINE COMPLETE ===');
 
   return {
@@ -57,8 +63,13 @@ export function runIntelligenceToCampaign(
     project: compiled.project,
     contract: compiled.contract,
     promptMatrix: compiled.promptMatrix,
+    videoPromptMatrix: compiled.videoPromptMatrix,
+    assetMetadataCatalog: compiled.assetMetadataCatalog,
+    assetMetadataCsv: compiled.assetMetadataCsv,
     contractPath,
     promptsPath,
+    videoPromptsPath,
+    metadataCsvPath,
     previewPath,
   };
 }

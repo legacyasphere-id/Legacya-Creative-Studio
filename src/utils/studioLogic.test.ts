@@ -828,6 +828,275 @@ test('End-to-End 9-stage studio lifecycle: Intelligence (#3 -> #2) -> Brief -> C
   assert.equal(hfBundle.checkReport.errors.length, 0);
 });
 
+test('Video / Motion Prompt Matrix (buildVideoPromptMatrix) produces deterministic per-slide cinematography specs across 3:4, 9:16, and 16:9 with zero baked-in text', async () => {
+  const { buildVideoPromptMatrix } = await import('../services/intelligenceBridge');
+
+  const matrixDefault = buildVideoPromptMatrix(
+    INITIAL_SAMPLE_PROJECT.storyboard,
+    DEFAULT_BRAND_TOKENS
+  );
+  const matrixRepeat = buildVideoPromptMatrix(
+    INITIAL_SAMPLE_PROJECT.storyboard,
+    DEFAULT_BRAND_TOKENS
+  );
+
+  // Determinism & count check
+  assert.deepEqual(matrixDefault, matrixRepeat);
+  assert.equal(matrixDefault.length, INITIAL_SAMPLE_PROJECT.storyboard.length);
+
+  const observedMovements = new Set<string>();
+  for (const entry of matrixDefault) {
+    assert.equal(entry.aspectRatio, '3:4');
+    assert.equal(entry.durationSec > 0, true);
+    assert.equal(entry.subjectFraming.length >= 12, true);
+    assert.equal(entry.lightingAndColorGrade.includes(DEFAULT_BRAND_TOKENS.colors.surfaceDark), true);
+    assert.equal(entry.motionPacing.length >= 8, true);
+    assert.equal(entry.videoPrompt.toLowerCase().includes('no text'), true);
+    assert.equal(entry.negativePrompt.toLowerCase().includes('baked-in text'), true);
+    assert.equal(entry.negativePrompt.toLowerCase().includes('watermarks'), true);
+    assert.equal(entry.negativePrompt.toLowerCase().includes('ui chrome'), true);
+    assert.equal(entry.targetGenerators.includes('Veo'), true);
+    assert.equal(entry.targetGenerators.includes('Runway'), true);
+    assert.equal(entry.targetGenerators.includes('Kling'), true);
+    assert.equal(entry.targetGenerators.includes('Google Flow'), true);
+    observedMovements.add(entry.cameraMovement);
+  }
+
+  // Verify camera movement vocabulary covers dolly, slow pan, locked editorial tripod, and parallax across sample slides
+  assert.equal(observedMovements.has('dolly'), true);
+  assert.equal(observedMovements.has('slow_pan'), true);
+  assert.equal(observedMovements.has('locked_editorial_tripod'), true);
+  assert.equal(observedMovements.has('parallax'), true);
+
+  // Verify aspect ratio overrides (9:16 and 16:9) and custom BrandSystemTokens propagation
+  const customTokens = structuredClone(DEFAULT_BRAND_TOKENS);
+  customTokens.colors.backgroundPrimary = '#EAE4D7';
+  customTokens.colors.surfaceDark = '#182940';
+
+  const verticalMatrix = buildVideoPromptMatrix(
+    INITIAL_SAMPLE_PROJECT.storyboard,
+    customTokens,
+    '9:16'
+  );
+  assert.equal(verticalMatrix[0].aspectRatio, '9:16');
+  assert.equal(verticalMatrix[0].videoPrompt.includes('9:16'), true);
+  assert.equal(verticalMatrix[0].lightingAndColorGrade.includes('#182940'), true);
+
+  const widescreenMatrix = buildVideoPromptMatrix(
+    INITIAL_SAMPLE_PROJECT.storyboard,
+    customTokens,
+    '16:9'
+  );
+  assert.equal(widescreenMatrix[0].aspectRatio, '16:9');
+  assert.equal(widescreenMatrix[0].videoPrompt.includes('16:9'), true);
+  assert.equal(widescreenMatrix[1].lightingAndColorGrade.includes('#EAE4D7'), true);
+});
+
+test('CSV Asset Metadata Generator (buildAssetMetadataCatalog + serializeAssetMetadataCsv) enforces RFC 4180 quoting, UTF-8 BOM, and formula-injection neutralization', async () => {
+  const {
+    ASSET_METADATA_CSV_COLUMNS,
+    buildAssetMetadataCatalog,
+    serializeAssetMetadataCsv,
+  } = await import('../services/intelligenceBridge');
+
+  const catalog = buildAssetMetadataCatalog(INITIAL_SAMPLE_PROJECT, {
+    videoAspectRatio: '9:16',
+  });
+
+  // 7 slide image plates + 7 slide video scene prompts + 4 StudioAsset items = 18 rows
+  const expectedTotal =
+    INITIAL_SAMPLE_PROJECT.storyboard.length * 2 + INITIAL_SAMPLE_PROJECT.assets.length;
+  assert.equal(catalog.length, expectedTotal);
+
+  const seenIds = new Set<string>();
+  const imageRows = catalog.filter((r: any) => r.media_type === 'image');
+  const videoRows = catalog.filter((r: any) => r.media_type === 'video');
+  assert.equal(
+    imageRows.length,
+    INITIAL_SAMPLE_PROJECT.storyboard.length + INITIAL_SAMPLE_PROJECT.assets.length
+  );
+  assert.equal(videoRows.length, INITIAL_SAMPLE_PROJECT.storyboard.length);
+
+  for (const row of catalog) {
+    assert.equal(seenIds.has(row.asset_id), false, `Duplicate asset_id ${row.asset_id}`);
+    seenIds.add(row.asset_id);
+    assert.equal(Boolean(row.filename && row.filename.includes('.')), true);
+    assert.equal(Boolean(row.slide_id), true);
+    assert.equal(row.media_type === 'image' || row.media_type === 'video', true);
+    assert.equal(Boolean(row.title), true);
+    assert.equal(Boolean(row.description), true);
+    assert.equal(Boolean(row.prompt), true);
+    assert.equal(Boolean(row.negative_prompt), true);
+    assert.equal(Boolean(row.keywords), true);
+    assert.equal(Boolean(row.category), true);
+    assert.equal(Boolean(row.aspect_ratio), true);
+    assert.equal(Boolean(row.dimensions && /^\d+x\d+$/.test(row.dimensions)), true);
+    assert.equal(Boolean(row.brand_palette.includes(DEFAULT_BRAND_TOKENS.colors.surfaceDark)), true);
+    assert.equal(Boolean(row.provenance), true);
+    if (row.media_type === 'video') {
+      assert.equal(row.duration_sec > 0, true);
+      assert.equal(row.aspect_ratio, '9:16');
+      assert.equal(row.dimensions, '1080x1920');
+    } else {
+      assert.equal(row.duration_sec, 0);
+    }
+  }
+
+  // Test RFC 4180 CSV serialization + formula injection neutralization (=, +, -, @, \t, \r) + commas/quotes/newlines
+  const adversarialRow = {
+    ...catalog[0],
+    asset_id: '=CMD|\' /C calc\'!A0',
+    title: '+Dangerous, "Quoted" Title',
+    description: '-Leading hyphen\nand second line',
+    prompt: '@SUM(1,2)',
+    keywords: '\tleading_tab; tag_two',
+    provenance: '\rleading_cr_source',
+  };
+
+  const csv = serializeAssetMetadataCsv([adversarialRow, catalog[1]]);
+
+  // Must start with UTF-8 BOM and use CRLF record separators
+  assert.equal(csv.startsWith('\uFEFF'), true);
+  const withoutBom = csv.slice(1);
+  assert.equal(withoutBom.includes('\r\n'), true);
+
+  // Minimal RFC 4180 state-machine parser to verify exact column integrity & unescaped cell values
+  const parseRfc4180 = (input: string): string[][] => {
+    const rows: string[][] = [];
+    let currentRow: string[] = [];
+    let field = '';
+    let inQuotes = false;
+    for (let i = 0; i < input.length; i++) {
+      const ch = input[i];
+      if (inQuotes) {
+        if (ch === '"') {
+          if (input[i + 1] === '"') {
+            field += '"';
+            i++;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          field += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        currentRow.push(field);
+        field = '';
+      } else if (ch === '\r' && input[i + 1] === '\n') {
+        currentRow.push(field);
+        rows.push(currentRow);
+        currentRow = [];
+        field = '';
+        i++;
+      } else {
+        field += ch;
+      }
+    }
+    if (field.length > 0 || currentRow.length > 0) {
+      currentRow.push(field);
+      rows.push(currentRow);
+    }
+    return rows;
+  };
+
+  const parsedRows = parseRfc4180(withoutBom.replace(/\r\n$/, ''));
+  assert.equal(parsedRows.length, 3); // Header + 2 data rows
+  assert.deepEqual(parsedRows[0], [...ASSET_METADATA_CSV_COLUMNS]);
+  assert.equal(parsedRows[1].length, 15);
+  assert.equal(parsedRows[2].length, 15);
+
+  // Every formula-trigger cell is neutralized with a leading apostrophe and retains uncorrupted text
+  assert.equal(parsedRows[1][0], "'=CMD|' /C calc'!A0");
+  assert.equal(parsedRows[1][4], '\'+Dangerous, "Quoted" Title');
+  assert.equal(parsedRows[1][5], "'-Leading hyphen\nand second line");
+  assert.equal(parsedRows[1][6], "'@SUM(1,2)");
+  assert.equal(parsedRows[1][8], "'\tleading_tab; tag_two");
+  assert.equal(parsedRows[1][14], "'\rleading_cr_source");
+});
+
+test('Server-side /api/gemini/video-prompts validates inputs, falls back deterministically without API key, and isolates canary secrets', async () => {
+  const { createStudioApiApp, sanitizeGeminiVideoPromptsResponse } = await import('../../server');
+
+  // 1. Verify sanitizeGeminiVideoPromptsResponse enforces stable slide IDs, aspect ratio, and negative prompt guardrails
+  const sanitized = sanitizeGeminiVideoPromptsResponse(
+    [
+      {
+        slideId: 'tampered_id',
+        cameraMovement: 'INVALID_CAMERA',
+        videoPrompt: 'Slow architectural dolly over warm travertine monolith, strictly no text.',
+      },
+    ],
+    INITIAL_SAMPLE_PROJECT.storyboard,
+    DEFAULT_BRAND_TOKENS,
+    '16:9'
+  );
+  assert.equal(sanitized.length, INITIAL_SAMPLE_PROJECT.storyboard.length);
+  assert.equal(sanitized[0].slideId, 'slide_01');
+  assert.equal(sanitized[0].aspectRatio, '16:9');
+  assert.equal(sanitized[0].negativePrompt.toLowerCase().includes('baked-in text'), true);
+  assert.equal(sanitized[0].negativePrompt.toLowerCase().includes('ui chrome'), true);
+
+  // 2. Verify HTTP endpoint validation, unconfigured deterministic fallback, and canary secret isolation
+  const prevKey = process.env.GEMINI_API_KEY;
+  const canary = 'AIzaSyCANARY_VIDEO_PROMPT_SECRET_000999888';
+  const app = createStudioApiApp();
+  const server = app.listen(0);
+
+  try {
+    const addr = server.address() as { port: number };
+    const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+    // Validation error on empty storyboard
+    process.env.GEMINI_API_KEY = '';
+    const badRes = await fetch(`${baseUrl}/api/gemini/video-prompts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ storyboard: [] }),
+    });
+    assert.equal(badRes.status, 400);
+
+    // Deterministic fallback when GEMINI_API_KEY is unset
+    const fallbackRes = await fetch(`${baseUrl}/api/gemini/video-prompts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storyboard: INITIAL_SAMPLE_PROJECT.storyboard,
+        brief: INITIAL_SAMPLE_PROJECT.brief,
+        brandTokens: DEFAULT_BRAND_TOKENS,
+        aspectRatio: '9:16',
+      }),
+    });
+    const fallbackJson = await fallbackRes.json();
+    assert.equal(fallbackRes.status, 200);
+    assert.equal(fallbackJson.source, 'local_deterministic');
+    assert.equal(fallbackJson.videoPrompts.length, INITIAL_SAMPLE_PROJECT.storyboard.length);
+    assert.equal(fallbackJson.videoPrompts[0].aspectRatio, '9:16');
+
+    // Canary secret isolation when GEMINI_API_KEY is set to canary token
+    process.env.GEMINI_API_KEY = canary;
+    const canaryRes = await fetch(`${baseUrl}/api/gemini/video-prompts`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        storyboard: INITIAL_SAMPLE_PROJECT.storyboard,
+        brief: INITIAL_SAMPLE_PROJECT.brief,
+        brandTokens: DEFAULT_BRAND_TOKENS,
+        aspectRatio: '16:9',
+      }),
+    });
+    const canaryText = await canaryRes.text();
+    const canaryHeaders = JSON.stringify(Object.fromEntries(canaryRes.headers.entries()));
+    assert.equal(canaryRes.status, 200);
+    assert.equal(canaryText.includes(canary), false);
+    assert.equal(canaryHeaders.includes(canary), false);
+  } finally {
+    server.close();
+    process.env.GEMINI_API_KEY = prevKey;
+  }
+});
+
 
 
 
